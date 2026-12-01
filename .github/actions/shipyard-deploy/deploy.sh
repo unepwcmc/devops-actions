@@ -18,6 +18,7 @@ audience="${SY_AUDIENCE:-}"
 case "$SY_ENVIRONMENT" in staging|production) ;; *) fail "environment must be staging or production, got '$SY_ENVIRONMENT'" ;; esac
 case "$SY_DRY_RUN" in true|false) ;; *) fail "dry-run must be true or false" ;; esac
 [[ "$SY_TIMEOUT_MINUTES" =~ ^[0-9]+$ && "$SY_POLL_SECONDS" =~ ^[0-9]+$ && "$SY_POLL_SECONDS" -ge 2 ]] || fail "timeout-minutes and poll-seconds must be whole numbers (poll at least 2)"
+[[ "${SY_RETRY_MINUTES:-30}" =~ ^[0-9]+$ ]] || fail "retry-minutes must be a whole number"
 
 if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]; then
   fail "No identity token available. Add 'permissions: id-token: write' to the job that uses shipyard-deploy."
@@ -59,10 +60,20 @@ id_token() {
 call() {
   local token code
   token="$(id_token)" || { echo "000"; return 0; }
-  local args=("${curl_opts[@]}" -o "$work/body.json" -w '%{http_code}' -X "$1" -H "Authorization: Bearer $token" -H 'Accept: application/json')
+  local args=("${curl_opts[@]}" -o "$work/body.json" -D "$work/headers.txt" -w '%{http_code}' -X "$1" -H "Authorization: Bearer $token" -H 'Accept: application/json')
   [ -z "${3:-}" ] || args+=(-H 'Content-Type: application/json' --data-binary "@$3")
   code="$(curl "${args[@]}" "$platform$2" || true)"
   echo "${code:-000}"
+}
+
+# retry_after → whole seconds from the last answer's Retry-After header
+# (Platform sends seconds); 30 when absent or not a number, at most 900.
+retry_after() {
+  local v
+  v="$(tr -d '\r' < "$work/headers.txt" 2>/dev/null | awk 'tolower($1)=="retry-after:" {print $2; exit}')"
+  [[ "$v" =~ ^[0-9]+$ ]] && [ "$v" -gt 0 ] || v=30
+  [ "$v" -le 900 ] || v=900
+  echo "$v"
 }
 
 python3 - "$SY_ENVIRONMENT" "$SY_APP" "$SY_DRY_RUN" > "$work/request.json" <<'PY'
@@ -74,7 +85,22 @@ print(json.dumps(body))
 PY
 
 echo "Asking Shipyard to deploy ${GITHUB_REPOSITORY}@${GITHUB_SHA:0:8} to ${SY_ENVIRONMENT}${SY_APP:+ (app ${SY_APP})}"
-code="$(call POST /api/hooks/github/deploy "$work/request.json")"
+# 503 is Shipyard's "not now": it could not confirm this run with GitHub
+# (rate limit, outage). Wait as told and ask again, within a bound.
+retry_deadline=$(( $(date +%s) + ${SY_RETRY_MINUTES:-30} * 60 ))
+attempt=1
+while :; do
+  code="$(call POST /api/hooks/github/deploy "$work/request.json")"
+  [ "$code" = "503" ] || break
+  wait_s="$(retry_after)"
+  reason="$(json "$work/body.json" error "no reason given")"
+  if [ "$attempt" -ge 10 ] || [ $(( $(date +%s) + wait_s )) -gt "$retry_deadline" ]; then
+    fail "Shipyard could not confirm this run with GitHub after $attempt attempt(s), nothing was deployed: $reason" refused
+  fi
+  echo "::warning::Shipyard says not now (HTTP 503): $reason Asking again in ${wait_s}s (attempt $attempt)."
+  sleep "$wait_s"
+  attempt=$((attempt + 1))
+done
 if [ "$code" = "000" ]; then
   fail "Could not reach the Platform at $platform (or could not get an identity token). The job must run on the self-hosted deployment runner."
 fi

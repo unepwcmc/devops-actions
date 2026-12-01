@@ -52,6 +52,7 @@ A repository with more than one app names the one to deploy:
 | `dry-run` | Report what the sync would add, change and delete; deploy nothing | No | `false` |
 | `timeout-minutes` | How long to wait before failing the step | No | `30` |
 | `poll-seconds` | Seconds between status checks | No | `10` |
+| `retry-minutes` | How long to keep asking when Shipyard answers 503 (it could not confirm the run with GitHub); `0` = do not retry | No | `30` |
 | `platform-url` | Platform base URL: `${{ vars.SHIPYARD_PLATFORM_URL }}` | Yes | |
 | `audience` | Identity token audience | No | `platform-url` |
 | `ca-cert-file` | CA bundle on the runner for the Platform certificate | No | |
@@ -73,5 +74,19 @@ The step fails with the Platform's reason. The usual ones:
 - the repository holds several apps and `app` is not set;
 - the job has no `id-token: write` permission;
 - the job is not on the self-hosted deployment runner.
+
+## When Shipyard says "not now" (503)
+
+Before it deploys, Shipyard asks GitHub whether this run is real. When GitHub
+is rate-limiting Shipyard or does not answer, Shipyard answers 503 with
+`Retry-After` and deploys nothing. The step waits as long as `Retry-After`
+says (30 seconds when it is missing, at most 15 minutes per wait) and asks
+again with a fresh identity token, for at most `retry-minutes` and 10
+attempts. Each wait is a warning in the log with Shipyard's reason. If
+Shipyard still says "not now" after that, the step fails with status
+`refused`. Every other refusal fails at once, as before.
+
+The job's own `timeout-minutes` (GitHub's default is 360) must leave room for
+`retry-minutes` plus the deploy.
 
 A timeout does not cancel the deploy: it may still finish. Check Shipyard.

@@ -36,6 +36,10 @@ inputs:
     description: 'Seconds between status checks'
     required: false
     default: '10'
+  retry-minutes:
+    description: 'How long to keep asking when Shipyard answers 503 (it could not confirm the run with GitHub: rate limit or outage); 0 = do not retry'
+    required: false
+    default: '30'
   ca-cert-file:
     description: 'Path on the runner to a CA bundle for the Platform certificate (optional)'
     required: false
@@ -69,5 +73,6 @@ runs:
         SY_DRY_RUN: ${{ inputs.dry-run }}
         SY_TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
         SY_POLL_SECONDS: ${{ inputs.poll-seconds }}
+        SY_RETRY_MINUTES: ${{ inputs.retry-minutes }}
         SY_CA_CERT_FILE: ${{ inputs.ca-cert-file }}
       run: bash "${GITHUB_ACTION_PATH}/deploy.sh"
