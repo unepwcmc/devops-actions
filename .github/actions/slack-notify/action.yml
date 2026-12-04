@@ -77,6 +77,14 @@ inputs:
   kamal-version:
     description: 'Kamal version being used'
     required: false
+  deployment-url:
+    description: 'URL of what was deployed. Shown on the message as a "Site" line and an "Open site" button.'
+    required: false
+    default: ''
+  promote-url:
+    description: 'Platform "Promote to production" link. Shown as a button on a staging success message. Defaults to SHIPYARD_PROMOTE_URL, which shipyard-deploy sets.'
+    required: false
+    default: ''
 
 outputs:
   message-ts:
@@ -159,23 +167,44 @@ runs:
         # which are attacker-controlled by anyone able to push a branch or cut a
         # release. It must never be interpolated into the script body.
         COMMIT_MESSAGE_INPUT: ${{ inputs.commit-message }}
+        ERROR_MESSAGE_INPUT: ${{ inputs.error-message }}
+        NOTIFICATION_TYPE: ${{ inputs.notification-type }}
       run: |
-        # Use jq to JSON-escape values, then strip the surrounding quotes so they can be embedded in templates
-        escape_for_template() {
-          local value="$1"
-          local escaped
-          escaped=$(printf '%s' "$value" | jq -Rsa .)
-          # Remove leading and trailing quotes from jq output
-          echo "${escaped:1:${#escaped}-2}"
+        # One plain line per value. The message shows the commit's subject
+        # line only: the body used to arrive as literal "\n" text, because
+        # the value was JSON-escaped here and again when the payload was
+        # templated. Instead of escaping, the characters that would need it
+        # are taken out (double quotes become single, backslashes become
+        # slashes, control characters go), so the value is safe in the JSON
+        # template and in $GITHUB_ENV whichever way it is templated.
+        plain_line() {
+          local value="${1%%$'\n'*}"
+          value="${value//$'\r'/}"
+          value="$(printf '%s' "$value" | tr -d '\000-\037')"
+          value="${value//\"/\'}"
+          value="${value//\\//}"
+          local max="${2:-200}"
+          if [ "${#value}" -gt "$max" ]; then value="${value:0:$((max - 3))}..."; fi
+          printf '%s' "$value"
         }
 
-        # jq -Rsa emits a single line (literal newlines become \n), so these are
-        # already safe to write as one NAME=VALUE pair.
-        escaped_commit_message=$(escape_for_template "$COMMIT_MESSAGE_INPUT")
-        printf 'COMMIT_MESSAGE=%s\n' "$escaped_commit_message" >> "$GITHUB_ENV"
+        printf 'COMMIT_MESSAGE=%s\n' "$(plain_line "$COMMIT_MESSAGE_INPUT")" >> "$GITHUB_ENV"
 
-        escaped_failure_reason=$(escape_for_template "${FAILURE_REASON}")
-        printf 'FAILURE_REASON=%s\n' "$escaped_failure_reason" >> "$GITHUB_ENV"
+        # The reason a step gave for failing: the error-message input, or
+        # else what shipyard-deploy left in SHIPYARD_DEPLOY_ERROR. It is added
+        # to the failure reason the message shows, so "Shipyard deploy failed"
+        # says why (a merge conflict, a refused run, a failed job).
+        error_message="$(plain_line "${ERROR_MESSAGE_INPUT:-${SHIPYARD_DEPLOY_ERROR:-}}" 600)"
+        failure_reason="$(plain_line "${FAILURE_REASON}")"
+        if [ "$NOTIFICATION_TYPE" = "failure" ] && [ -n "$error_message" ]; then
+          if [[ "$error_message" == "$failure_reason"* ]]; then
+            failure_reason="$error_message"
+          elif [[ "$failure_reason" != *"$error_message"* ]]; then
+            failure_reason="${failure_reason}: ${error_message}"
+          fi
+        fi
+        printf 'ERROR_MESSAGE=%s\n' "$error_message" >> "$GITHUB_ENV"
+        printf 'FAILURE_REASON=%s\n' "$failure_reason" >> "$GITHUB_ENV"
 
     - name: Set notification template
       id: template
@@ -209,6 +238,10 @@ runs:
         TEMPLATE_NAME: ${{ steps.template.outputs.template }}
         SLACK_CHANNEL_ID: ${{ inputs.slack-channel-id }}
         UPDATE_TS: ${{ inputs.update-ts || inputs.update-message-ts }}
+        DEPLOYMENT_URL: ${{ inputs.deployment-url }}
+        PROMOTE_URL_INPUT: ${{ inputs.promote-url }}
+        NOTIFICATION_TYPE: ${{ inputs.notification-type }}
+        ENVIRONMENT_INPUT: ${{ inputs.environment }}
       run: |
         set -euo pipefail
 
@@ -230,6 +263,42 @@ runs:
           jq --arg channel "${SLACK_CHANNEL_ID}" \
              '. + {channel: $channel}' "${template}" > "${payload}"
           echo "method=chat.postMessage" >> "$GITHUB_OUTPUT"
+        fi
+        # Where to look at what was deployed: a "Site" field in the first
+        # section and a button beside the run link. Only an http(s) URL is
+        # accepted, and it enters the payload through jq, never as template text.
+        if [[ "${DEPLOYMENT_URL:-}" =~ ^https?://[^[:space:]\<\>\|]+$ ]]; then
+          jq --arg url "${DEPLOYMENT_URL}" '
+            (.blocks |= (
+              (map(select(.type == "section" and has("fields"))) | length) as $n
+              | if $n > 0
+                then (first(to_entries[] | select(.value.type == "section" and (.value | has("fields")))) | .key) as $i
+                     | .[$i].fields += [{type: "mrkdwn", text: ("*Site*\n<" + $url + ">")}]
+                else . end
+              | map(if .type == "actions"
+                    then .elements += [{type: "button", text: {type: "plain_text", text: "Open site", emoji: true}, url: $url}]
+                    else . end)
+            ))' "${payload}" > "${payload}.url" && mv "${payload}.url" "${payload}"
+        elif [ -n "${DEPLOYMENT_URL:-}" ]; then
+          echo "::warning::deployment-url is not an http(s) URL; left off the Slack message"
+        fi
+        # "Promote to production": a staging success only, from the
+        # promote-url input or what shipyard-deploy left in
+        # SHIPYARD_PROMOTE_URL. https only; it enters through jq.
+        promote_url="${PROMOTE_URL_INPUT:-${SHIPYARD_PROMOTE_URL:-}}"
+        if [ "${NOTIFICATION_TYPE}" = "success" ] && [ "${ENVIRONMENT_INPUT}" = "staging" ] \
+           && [[ "${promote_url}" =~ ^https://[^[:space:]\<\>\|]+$ ]]; then
+          jq --arg url "${promote_url}" '
+            (.blocks |= (
+              map(if .type == "actions"
+                  then .elements += [{type: "button", text: {type: "plain_text", text: "Promote to production", emoji: true}, url: $url, style: "primary", action_id: "promote_to_production"}]
+                  else . end)
+              | (map(.type) | index("actions")) as $i
+              | if $i == null then . else .[:$i] + [{type: "section", text: {type: "mrkdwn",
+                  text: ("*Next: production*\n<" + $url + "|Promote to production> opens Platform for this commit: what production would get, the gate, freezes, and who approves.")}}] + .[$i:] end
+            ))' "${payload}" > "${payload}.promote" && mv "${payload}.promote" "${payload}"
+        elif [ -n "${promote_url}" ] && [ "${NOTIFICATION_TYPE}" = "success" ] && [ "${ENVIRONMENT_INPUT}" = "staging" ]; then
+          echo "::warning::promote-url is not an https URL; left off the Slack message"
         fi
         echo "path=${payload}" >> "$GITHUB_OUTPUT"
 
@@ -253,7 +322,6 @@ runs:
         ACTOR_URL: ${{ inputs.actor-url }}
         WORKFLOW_NAME: ${{ inputs.workflow-name }}
         RUN_ID: ${{ inputs.run-id }}
-        ERROR_MESSAGE: ${{ inputs.error-message }}
         DEPLOYMENT_DURATION: ${{ inputs.deployment-duration }}
         KAMAL_VERSION: ${{ inputs.kamal-version }}
         CUSTOM_MESSAGE: ${{ inputs.custom-message }}
