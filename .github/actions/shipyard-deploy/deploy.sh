@@ -6,7 +6,19 @@ set -euo pipefail
 # Workflow commands have to reach the step's own output, also from inside $( ).
 exec 3>&1
 
-fail() { echo "::error::$1"; echo "status=${2:-failed}" >> "$GITHUB_OUTPUT"; exit 1; }
+# fail MESSAGE [STATUS]: end the step with the reason, and hand the reason on:
+# output `error`, and SHIPYARD_DEPLOY_ERROR for the later steps of the job
+# (slack-notify shows it). One line, control characters taken out, so it
+# cannot start a second NAME=VALUE line in $GITHUB_OUTPUT or $GITHUB_ENV.
+fail() {
+  local reason
+  reason="$(printf '%s' "$1" | tr -d '\000-\037')"
+  [ "${#reason}" -le 1000 ] || reason="${reason:0:997}..."
+  echo "::error::$reason"
+  { echo "status=${2:-failed}"; printf 'error=%s\n' "$reason"; } >> "$GITHUB_OUTPUT"
+  [ -z "${GITHUB_ENV:-}" ] || printf 'SHIPYARD_DEPLOY_ERROR=%s\n' "$reason" >> "$GITHUB_ENV"
+  exit 1
+}
 
 command -v curl >/dev/null || fail "curl is not installed on this runner"
 command -v python3 >/dev/null || fail "python3 is not installed on this runner"

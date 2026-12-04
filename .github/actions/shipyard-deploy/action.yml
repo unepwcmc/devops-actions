@@ -54,6 +54,9 @@ outputs:
   pipeline-url:
     description: 'URL of the Shipyard pipeline'
     value: ${{ steps.deploy.outputs.pipeline-url }}
+  error:
+    description: 'Why the deploy failed or was refused, as Shipyard said it (empty on success). Also set as SHIPYARD_DEPLOY_ERROR for later steps.'
+    value: ${{ steps.deploy.outputs.error }}
 
 runs:
   using: 'composite'

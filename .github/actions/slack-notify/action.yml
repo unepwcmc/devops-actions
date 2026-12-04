@@ -163,6 +163,8 @@ runs:
         # which are attacker-controlled by anyone able to push a branch or cut a
         # release. It must never be interpolated into the script body.
         COMMIT_MESSAGE_INPUT: ${{ inputs.commit-message }}
+        ERROR_MESSAGE_INPUT: ${{ inputs.error-message }}
+        NOTIFICATION_TYPE: ${{ inputs.notification-type }}
       run: |
         # One plain line per value. The message shows the commit's subject
         # line only: the body used to arrive as literal "\n" text, because
@@ -177,12 +179,28 @@ runs:
           value="$(printf '%s' "$value" | tr -d '\000-\037')"
           value="${value//\"/\'}"
           value="${value//\\//}"
-          if [ "${#value}" -gt 200 ]; then value="${value:0:197}..."; fi
+          local max="${2:-200}"
+          if [ "${#value}" -gt "$max" ]; then value="${value:0:$((max - 3))}..."; fi
           printf '%s' "$value"
         }
 
         printf 'COMMIT_MESSAGE=%s\n' "$(plain_line "$COMMIT_MESSAGE_INPUT")" >> "$GITHUB_ENV"
-        printf 'FAILURE_REASON=%s\n' "$(plain_line "${FAILURE_REASON}")" >> "$GITHUB_ENV"
+
+        # The reason a step gave for failing: the error-message input, or
+        # else what shipyard-deploy left in SHIPYARD_DEPLOY_ERROR. It is added
+        # to the failure reason the message shows, so "Shipyard deploy failed"
+        # says why (a merge conflict, a refused run, a failed job).
+        error_message="$(plain_line "${ERROR_MESSAGE_INPUT:-${SHIPYARD_DEPLOY_ERROR:-}}" 600)"
+        failure_reason="$(plain_line "${FAILURE_REASON}")"
+        if [ "$NOTIFICATION_TYPE" = "failure" ] && [ -n "$error_message" ]; then
+          if [[ "$error_message" == "$failure_reason"* ]]; then
+            failure_reason="$error_message"
+          elif [[ "$failure_reason" != *"$error_message"* ]]; then
+            failure_reason="${failure_reason}: ${error_message}"
+          fi
+        fi
+        printf 'ERROR_MESSAGE=%s\n' "$error_message" >> "$GITHUB_ENV"
+        printf 'FAILURE_REASON=%s\n' "$failure_reason" >> "$GITHUB_ENV"
 
     - name: Set notification template
       id: template
@@ -279,7 +297,6 @@ runs:
         ACTOR_URL: ${{ inputs.actor-url }}
         WORKFLOW_NAME: ${{ inputs.workflow-name }}
         RUN_ID: ${{ inputs.run-id }}
-        ERROR_MESSAGE: ${{ inputs.error-message }}
         DEPLOYMENT_DURATION: ${{ inputs.deployment-duration }}
         KAMAL_VERSION: ${{ inputs.kamal-version }}
         CUSTOM_MESSAGE: ${{ inputs.custom-message }}
