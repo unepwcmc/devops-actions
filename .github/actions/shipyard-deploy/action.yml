@@ -40,6 +40,13 @@ inputs:
     description: 'Path on the runner to a CA bundle for the Platform certificate (optional)'
     required: false
     default: ''
+  promote-url-base:
+    description: >-
+      Base URL of the Platform that shows "Promote to production" pages. Normally empty: the link
+      comes from Platform's answer (promote_url) once a staging deploy succeeded. Set it only to
+      point a test repository at another Platform (for example staging Platform).
+    required: false
+    default: ''
 
 outputs:
   status:
@@ -54,6 +61,9 @@ outputs:
   pipeline-url:
     description: 'URL of the Shipyard pipeline'
     value: ${{ steps.deploy.outputs.pipeline-url }}
+  promote-url:
+    description: 'Link to the Platform page that promotes this staging deploy to production (empty when there is none). Also set as SHIPYARD_PROMOTE_URL for later steps (slack-notify shows it as a button).'
+    value: ${{ steps.deploy.outputs.promote-url }}
   error:
     description: 'Why the deploy failed or was refused, as Shipyard said it (empty on success). Also set as SHIPYARD_DEPLOY_ERROR for later steps.'
     value: ${{ steps.deploy.outputs.error }}
@@ -73,4 +83,5 @@ runs:
         SY_TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
         SY_POLL_SECONDS: ${{ inputs.poll-seconds }}
         SY_CA_CERT_FILE: ${{ inputs.ca-cert-file }}
+        SY_PROMOTE_URL_BASE: ${{ inputs.promote-url-base }}
       run: bash "${GITHUB_ACTION_PATH}/deploy.sh"

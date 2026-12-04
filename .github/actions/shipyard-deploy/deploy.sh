@@ -137,6 +137,35 @@ echo "status=$status" >> "$GITHUB_OUTPUT"
 echo "deploy-url=$deploy_url" >> "$GITHUB_OUTPUT"
 echo "pipeline-url=$pipeline_url" >> "$GITHUB_OUTPUT"
 
+# "Promote to production": only after a successful staging deploy. Platform
+# sends promote_url when promotions are open for the app ("" or no key: no
+# link). promote-url-base builds the link for another Platform (a test repo
+# pointed at staging Platform). Only an https URL without spaces or Slack
+# link characters is passed on.
+promote_url=""
+if [ "$status" = "success" ] && [ "$SY_ENVIRONMENT" = "staging" ]; then
+  promote_url="$(python3 - "$work/body.json" "${SY_PROMOTE_URL_BASE:-}" "${GITHUB_REPOSITORY:-}" "${GITHUB_SHA:-}" <<'PY'
+import json, re, sys, urllib.parse
+try:
+    d = json.load(open(sys.argv[1]))
+except Exception:
+    d = {}
+base, repo, sha = sys.argv[2].strip().rstrip("/"), sys.argv[3], sys.argv[4]
+url = ""
+if base:
+    q = {"repo": repo, "sha": sha}
+    if d.get("shipyard"):
+        q["app"] = d["shipyard"]
+    url = base + "/promote?" + urllib.parse.urlencode(q)
+elif isinstance(d.get("promote_url"), str):
+    url = d["promote_url"]
+print(url if re.fullmatch(r"https://[^\s<>|\"']+", url or "") else "")
+PY
+)"
+fi
+echo "promote-url=$promote_url" >> "$GITHUB_OUTPUT"
+[ -z "${GITHUB_ENV:-}" ] || printf 'SHIPYARD_PROMOTE_URL=%s\n' "$promote_url" >> "$GITHUB_ENV"
+
 {
   echo "### Shipyard deploy: $status"
   echo
@@ -160,6 +189,12 @@ if d.get("error"):
 if d.get("log_tail"):
     print("\n<details><summary>Last lines of the failed job</summary>\n\n```\n" + d["log_tail"] + "\n```\n</details>")
 PY
+  if [ -n "$promote_url" ]; then
+    echo
+    echo "### Promote to production"
+    echo
+    echo "**[Promote to production]($promote_url)** opens Platform for exactly this commit: what production would get (pinned files only), the production gate, freezes, and who approves."
+  fi
 } >> "$GITHUB_STEP_SUMMARY"
 
 case "$status" in

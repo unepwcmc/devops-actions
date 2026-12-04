@@ -81,6 +81,10 @@ inputs:
     description: 'URL of what was deployed. Shown on the message as a "Site" line and an "Open site" button.'
     required: false
     default: ''
+  promote-url:
+    description: 'Platform "Promote to production" link. Shown as a button on a staging success message. Defaults to SHIPYARD_PROMOTE_URL, which shipyard-deploy sets.'
+    required: false
+    default: ''
 
 outputs:
   message-ts:
@@ -235,6 +239,9 @@ runs:
         SLACK_CHANNEL_ID: ${{ inputs.slack-channel-id }}
         UPDATE_TS: ${{ inputs.update-ts || inputs.update-message-ts }}
         DEPLOYMENT_URL: ${{ inputs.deployment-url }}
+        PROMOTE_URL_INPUT: ${{ inputs.promote-url }}
+        NOTIFICATION_TYPE: ${{ inputs.notification-type }}
+        ENVIRONMENT_INPUT: ${{ inputs.environment }}
       run: |
         set -euo pipefail
 
@@ -274,6 +281,24 @@ runs:
             ))' "${payload}" > "${payload}.url" && mv "${payload}.url" "${payload}"
         elif [ -n "${DEPLOYMENT_URL:-}" ]; then
           echo "::warning::deployment-url is not an http(s) URL; left off the Slack message"
+        fi
+        # "Promote to production": a staging success only, from the
+        # promote-url input or what shipyard-deploy left in
+        # SHIPYARD_PROMOTE_URL. https only; it enters through jq.
+        promote_url="${PROMOTE_URL_INPUT:-${SHIPYARD_PROMOTE_URL:-}}"
+        if [ "${NOTIFICATION_TYPE}" = "success" ] && [ "${ENVIRONMENT_INPUT}" = "staging" ] \
+           && [[ "${promote_url}" =~ ^https://[^[:space:]\<\>\|]+$ ]]; then
+          jq --arg url "${promote_url}" '
+            (.blocks |= (
+              map(if .type == "actions"
+                  then .elements += [{type: "button", text: {type: "plain_text", text: "Promote to production", emoji: true}, url: $url, style: "primary", action_id: "promote_to_production"}]
+                  else . end)
+              | (map(.type) | index("actions")) as $i
+              | if $i == null then . else .[:$i] + [{type: "section", text: {type: "mrkdwn",
+                  text: ("*Next: production*\n<" + $url + "|Promote to production> opens Platform for this commit: what production would get, the gate, freezes, and who approves.")}}] + .[$i:] end
+            ))' "${payload}" > "${payload}.promote" && mv "${payload}.promote" "${payload}"
+        elif [ -n "${promote_url}" ] && [ "${NOTIFICATION_TYPE}" = "success" ] && [ "${ENVIRONMENT_INPUT}" = "staging" ]; then
+          echo "::warning::promote-url is not an https URL; left off the Slack message"
         fi
         echo "path=${payload}" >> "$GITHUB_OUTPUT"
 
