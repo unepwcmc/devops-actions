@@ -64,6 +64,7 @@ A repository with more than one app names the one to deploy:
 | `run-id` | Platform deploy run id |
 | `deploy-url` | URL of the deployed app |
 | `pipeline-url` | URL of the Shipyard pipeline |
+| `error` | Why the deploy failed or was refused, in Shipyard's words (empty on success). The same text is set as `SHIPYARD_DEPLOY_ERROR` for the later steps of the job, and `slack-notify` adds it to the failure message by itself. |
 
 ## When it is refused
 
