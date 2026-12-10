@@ -81,6 +81,14 @@ inputs:
     description: 'URL of what was deployed. Shown on the message as a "Site" line and an "Open site" button.'
     required: false
     default: ''
+  backflow-url:
+    description: 'Pull request with Shipyard''s changes for GitHub. Shown as a button with the notice on success and failure messages. Defaults to SHIPYARD_BACKFLOW_URL, which shipyard-deploy sets.'
+    required: false
+    default: ''
+  notice:
+    description: 'Plain sentence about Shipyard changes GitHub lacks. Defaults to SHIPYARD_NOTICE, which shipyard-deploy sets.'
+    required: false
+    default: ''
   promote-url:
     description: 'Platform "Promote to production" link. Shown as a button on a staging success message. Defaults to SHIPYARD_PROMOTE_URL, which shipyard-deploy sets.'
     required: false
@@ -240,6 +248,8 @@ runs:
         UPDATE_TS: ${{ inputs.update-ts || inputs.update-message-ts }}
         DEPLOYMENT_URL: ${{ inputs.deployment-url }}
         PROMOTE_URL_INPUT: ${{ inputs.promote-url }}
+        BACKFLOW_URL_INPUT: ${{ inputs.backflow-url }}
+        NOTICE_INPUT: ${{ inputs.notice }}
         NOTIFICATION_TYPE: ${{ inputs.notification-type }}
         ENVIRONMENT_INPUT: ${{ inputs.environment }}
       run: |
@@ -299,6 +309,30 @@ runs:
             ))' "${payload}" > "${payload}.promote" && mv "${payload}.promote" "${payload}"
         elif [ -n "${promote_url}" ] && [ "${NOTIFICATION_TYPE}" = "success" ] && [ "${ENVIRONMENT_INPUT}" = "staging" ]; then
           echo "::warning::promote-url is not an https URL; left off the Slack message"
+        fi
+        # Shipyard changes for GitHub (Platform item 142): the sentence and the
+        # backflow pull request shipyard-deploy left in SHIPYARD_NOTICE /
+        # SHIPYARD_BACKFLOW_URL / SHIPYARD_BACKFLOW_PAGE_URL, on success and
+        # failure messages. Text enters through jq, escaped for Slack.
+        bf_url="${BACKFLOW_URL_INPUT:-${SHIPYARD_BACKFLOW_URL:-}}"
+        bf_page="${SHIPYARD_BACKFLOW_PAGE_URL:-}"
+        bf_notice="${NOTICE_INPUT:-${SHIPYARD_NOTICE:-}}"
+        [[ "${bf_url}" =~ ^https://[^[:space:]\<\>\|]+$ ]] || bf_url=""
+        [[ "${bf_page}" =~ ^https://[^[:space:]\<\>\|]+$ ]] || bf_page=""
+        if { [ "${NOTIFICATION_TYPE}" = "success" ] || [ "${NOTIFICATION_TYPE}" = "failure" ]; } && { [ -n "${bf_notice}" ] || [ -n "${bf_url}" ]; }; then
+          jq --arg notice "${bf_notice:0:700}" --arg url "${bf_url}" --arg page "${bf_page}" '
+            def esc: gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;") | gsub("\\$\\{\\{"; "$ {{");
+            (.blocks |= (
+              (if $url != "" then map(if .type == "actions"
+                  then .elements += [{type: "button", text: {type: "plain_text", text: "Shipyard changes PR", emoji: true}, url: $url, action_id: "shipyard_backflow_pr"}]
+                  else . end) else . end)
+              | (map(.type) | index("actions")) as $i
+              | ({type: "section", text: {type: "mrkdwn", text: ("*Shipyard changes for GitHub*\n"
+                    + (if $notice != "" then ($notice | esc) else "Shipyard has changes GitHub does not have yet." end)
+                    + (if $url != "" then "\n<" + $url + "|Open the pull request>" else "" end)
+                    + (if $page != "" then (if $url != "" then " · " else "\n" end) + "<" + $page + "|What Shipyard changed>" else "" end))}}) as $b
+              | if $i == null then . + [$b] else .[:$i] + [$b] + .[$i:] end
+            ))' "${payload}" > "${payload}.bf" && mv "${payload}.bf" "${payload}"
         fi
         echo "path=${payload}" >> "$GITHUB_OUTPUT"
 
