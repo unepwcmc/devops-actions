@@ -67,6 +67,15 @@ outputs:
   error:
     description: 'Why the deploy failed or was refused, as Shipyard said it (empty on success). Also set as SHIPYARD_DEPLOY_ERROR for later steps.'
     value: ${{ steps.deploy.outputs.error }}
+  notice:
+    description: 'A plain sentence about Shipyard changes GitHub lacks: for a deploy where your version replaced a Shipyard change, which files and where Shipyard''s change went (empty when there is nothing to say). Also set as SHIPYARD_NOTICE.'
+    value: ${{ steps.deploy.outputs.notice }}
+  backflow-url:
+    description: 'The app''s pull request with Shipyard''s changes for GitHub (empty when none is open). Also set as SHIPYARD_BACKFLOW_URL (slack-notify shows it as a button).'
+    value: ${{ steps.deploy.outputs.backflow-url }}
+  backflow-page-url:
+    description: 'Read-only Platform page of what Shipyard changed for this app. Also set as SHIPYARD_BACKFLOW_PAGE_URL.'
+    value: ${{ steps.deploy.outputs.backflow-page-url }}
 
 runs:
   using: 'composite'

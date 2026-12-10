@@ -197,6 +197,50 @@ PY
   fi
 } >> "$GITHUB_STEP_SUMMARY"
 
+# Shipyard's changes that GitHub lacks (Platform item 142): a plain sentence,
+# the app's backflow pull request and its read-only Platform page. Shown on
+# success and failure alike, in the log, the run summary, and handed on to
+# slack-notify (SHIPYARD_NOTICE, SHIPYARD_BACKFLOW_URL, SHIPYARD_BACKFLOW_PAGE_URL).
+# One line each, control characters taken out; only https URLs without
+# spaces or Slack link characters are passed on.
+python3 - "$work/body.json" > "$work/notice.env" <<'PY'
+import json, re, sys
+try:
+    d = json.load(open(sys.argv[1]))
+except Exception:
+    d = {}
+def url(v):
+    return v if isinstance(v, str) and re.fullmatch(r"https://[^\s<>|\"']+", v) else ""
+def line(v, n):
+    v = v if isinstance(v, str) else ""
+    v = re.sub(r"[\x00-\x1f\x7f]", " ", v).replace("${{", "$ {{").strip()
+    return v if len(v) <= n else v[: n - 3] + "..."
+print("notice=" + line(d.get("notice"), 700))
+print("backflow-url=" + url(d.get("backflow_url")))
+print("backflow-page-url=" + url(d.get("backflow_page_url")))
+PY
+notice="$(sed -n 's/^notice=//p' "$work/notice.env")"
+backflow_url="$(sed -n 's/^backflow-url=//p' "$work/notice.env")"
+backflow_page_url="$(sed -n 's/^backflow-page-url=//p' "$work/notice.env")"
+cat "$work/notice.env" >> "$GITHUB_OUTPUT"
+if [ -n "${GITHUB_ENV:-}" ]; then
+  printf 'SHIPYARD_NOTICE=%s\nSHIPYARD_BACKFLOW_URL=%s\nSHIPYARD_BACKFLOW_PAGE_URL=%s\n' "$notice" "$backflow_url" "$backflow_page_url" >> "$GITHUB_ENV"
+fi
+if [ -n "$notice" ]; then
+  echo "::notice title=Shipyard changes for GitHub::$notice"
+fi
+if [ -n "$notice" ] || [ -n "$backflow_url" ]; then
+  {
+    echo
+    echo "### Shipyard changes for GitHub"
+    echo
+    [ -z "$notice" ] || echo "$notice"
+    echo
+    [ -z "$backflow_url" ] || echo "- **[Pull request with Shipyard's changes]($backflow_url)**: merge it, or re-apply the lines you want in your own branch."
+    [ -z "$backflow_page_url" ] || echo "- [What Shipyard changed, on Platform]($backflow_page_url) (read-only)"
+  } >> "$GITHUB_STEP_SUMMARY"
+fi
+
 case "$status" in
   success) echo "Deployed.${deploy_url:+ $deploy_url}" ;;
   timeout) fail "Still running after ${SY_TIMEOUT_MINUTES} minutes (run $run_id). It was not cancelled: check Shipyard." timeout ;;

@@ -65,6 +65,9 @@ A repository with more than one app names the one to deploy:
 | `deploy-url` | URL of the deployed app |
 | `pipeline-url` | URL of the Shipyard pipeline |
 | `error` | Why the deploy failed or was refused, in Shipyard's words (empty on success). The same text is set as `SHIPYARD_DEPLOY_ERROR` for the later steps of the job, and `slack-notify` adds it to the failure message by itself. |
+| `notice` | A plain sentence about Shipyard changes GitHub does not have yet. When your push and a Shipyard change touched the same lines, your version is deployed (GitHub wins) and the sentence names the files and the pull request that carries Shipyard's change. Set as `SHIPYARD_NOTICE`; shown in the log, the run summary and the Slack message. |
+| `backflow-url` | The app's pull request with Shipyard's changes (empty when none is open). Set as `SHIPYARD_BACKFLOW_URL`; `slack-notify` shows a "Shipyard changes PR" button. |
+| `backflow-page-url` | Read-only Platform page of what Shipyard changed for this app. Set as `SHIPYARD_BACKFLOW_PAGE_URL`. |
 
 ## When it is refused
 
